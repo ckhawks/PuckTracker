@@ -1,0 +1,16 @@
+[Unit]
+Description=Puck Server Tracker
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/PuckTracker
+ExecStart=/root/PuckTracker/PuckTracker
+Restart=always
+RestartSec=30
+# 78 = the Steam login needs an interactive re-auth. Restarting cannot fix that, and it used to
+# loop every 30 s for days (7,293 restarts after 2026-11-29). The watchdog alerts instead.
+RestartPreventExitStatus=78
+
+[Install]
+WantedBy=multi-user.target

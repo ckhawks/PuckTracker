@@ -1,0 +1,11 @@
+[Unit]
+Description=Check PuckTracker's snapshots every 10 minutes
+
+[Timer]
+OnBootSec=5min
+# UTC so the DST fall-back on dallas (America/Chicago) cannot skip a run.
+OnCalendar=*:0/10 UTC
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

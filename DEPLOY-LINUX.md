@@ -54,27 +54,12 @@ token. All future runs authenticate automatically without prompting.
 
 ## 5. Set up systemd service
 
+The unit lives in `deploy/pucktracker.service`. It restarts on any exit except 78, which
+means the Steam login needs an interactive re-auth (see Troubleshooting).
+
 ```bash
-sudo tee /etc/systemd/system/pucktracker.service > /dev/null << 'EOF'
-[Unit]
-Description=Puck Server Tracker
-After=network.target
-
-[Service]
-Type=simple
-User=YOUR_USER
-WorkingDirectory=/root/PuckTracker
-ExecStart=/root/PuckTracker/PuckTracker
-Restart=always
-RestartSec=30
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-sudo systemctl daemon-reload
-sudo systemctl enable pucktracker
-sudo systemctl start pucktracker
+scp deploy/pucktracker.service dallas:/etc/systemd/system/
+ssh dallas 'systemctl daemon-reload && systemctl enable --now pucktracker'
 ```
 
 ## 6. Monitor
@@ -89,6 +74,26 @@ sudo systemctl status pucktracker
 # Restart after updating
 sudo systemctl restart pucktracker
 ```
+
+## Watchdog
+
+`deploy/pucktracker-watchdog.sh` runs every 10 minutes from a systemd timer and sends a
+Pushover alert when no snapshot has been written for 40 minutes. It reminds every 6 hours
+while that lasts and sends a notice when data comes back. The alert includes a guess at the
+cause, and the exact re-auth command when the tracker exited with 78.
+
+```bash
+scp deploy/pucktracker-watchdog.sh dallas:/usr/local/bin/pucktracker-watchdog
+scp deploy/pucktracker-watchdog.service deploy/pucktracker-watchdog.timer dallas:/etc/systemd/system/
+ssh dallas 'sed -i "s/$//" /usr/local/bin/pucktracker-watchdog /etc/systemd/system/pucktracker-watchdog.*
+  chmod 755 /usr/local/bin/pucktracker-watchdog
+  systemctl daemon-reload && systemctl enable --now pucktracker-watchdog.timer'
+```
+
+It needs `/etc/pucktracker-watchdog.env` (mode 600) with `PUSHOVER_TOKEN` and
+`PUSHOVER_USER`; the values on dallas were copied from `/root/gate.stellaric.pw/.env`.
+To test it, run it with `STALE_MINUTES=-1 STATE_FILE=/tmp/pw-test` to force an alert, then
+again without `STALE_MINUTES` to get the recovery notice.
 
 ## Where it runs
 
@@ -158,8 +163,10 @@ scan still looks healthy — that exact failure went unnoticed for three months.
 
 ## Troubleshooting
 
-- **SteamAPI login failed**: Delete `steam_credentials.json` and run interactively
-  again to re-authenticate
+- **Exited with 78 / "Refresh token rejected"**: the Steam refresh token is gone or expired.
+  Re-auth interactively: `sudo systemctl stop pucktracker && ./PuckTracker --once && sudo systemctl start pucktracker`.
+  Tokens last about 200 days; the tracker asks Steam to renew on every start and every 12 h,
+  so this should only happen if renewal kept failing (look for "Refresh token renewal failed").
 - **Database connection failed**: Check `DATABASE_URL` in `.env`
 - **No servers found**: Make sure the `psl_` tables exist in PostgreSQL
   (run the migration)
