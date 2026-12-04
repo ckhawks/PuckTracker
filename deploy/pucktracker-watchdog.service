@@ -1,0 +1,11 @@
+[Unit]
+Description=Alert via Pushover when PuckTracker stops writing snapshots
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/pucktracker-watchdog.env
+ExecStart=/usr/local/bin/pucktracker-watchdog
+StateDirectory=pucktracker-watchdog
+TimeoutStartSec=2min

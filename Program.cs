@@ -9,6 +9,9 @@ using SioClient = SocketIOClient.SocketIO;
 const uint PUCK_APP_ID = 2994020;
 const int POLL_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes
 const int MAX_EMPTY_SCANS = 3; // ~45 min with no servers from any master -> exit for systemd to restart
+// EX_CONFIG. The Steam login needs a human (no refresh token, or Steam rejected it), so a restart
+// cannot help. pucktracker.service lists this in RestartPreventExitStatus to stop the crash loop.
+const int EXIT_NEEDS_REAUTH = 78;
 // Workshop metadata is cached rather than re-fetched every 15 minutes, but the cache is
 // deliberately short: a title change on a mod that is already deployed across dozens of
 // servers is exactly the signal we want to catch, so staleness here costs detection time.
@@ -56,8 +59,13 @@ await steamSession.Login();
 if (!steamSession.IsLoggedIn)
 {
     Console.Error.WriteLine("[Steam] Login failed.");
-    return 1;
+    return steamSession.NeedsReauth ? EXIT_NEEDS_REAUTH : 1;
 }
+
+// Steam refresh tokens last about 200 days and are never extended by logging in with them.
+// The first one expired on 2026-11-29 and cost 4.5 days of data, so renew on every start
+// and every 12 h; Steam hands back a new token once the old one is close enough to expiry.
+await steamSession.RenewRefreshToken();
 
 // --- Get auth ticket ---
 string? ticket = await steamSession.GetAuthTicket(PUCK_APP_ID);
@@ -111,6 +119,14 @@ try
     {
         steamSession.RunCallbacks();
 
+        // Steam rejected the token mid-run (it does this at expiry, without a restart). Nothing
+        // after this can work until someone logs in again, so stop instead of scanning empty.
+        if (steamSession.NeedsReauth)
+        {
+            exitCode = EXIT_NEEDS_REAUTH;
+            break;
+        }
+
         if (DateTime.UtcNow - lastReconnect >= reconnectEvery)
         {
             foreach (var m in masters)
@@ -118,6 +134,7 @@ try
                 Console.WriteLine($"[{m.Version}] Proactive reconnect (session age >= {reconnectEvery.TotalHours:0}h)...");
                 await m.ForceReconnect();
             }
+            await steamSession.RenewRefreshToken();
             lastReconnect = DateTime.UtcNow;
         }
 
@@ -137,6 +154,7 @@ try
             {
                 await Task.Delay(1000);
                 steamSession.RunCallbacks();
+                if (steamSession.NeedsReauth) break;
             }
         }
     } while (!runOnce);
@@ -850,6 +868,9 @@ class SteamSession
     private TaskCompletionSource _loggedOn = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Thread? _pumpThread;
     public bool IsLoggedIn { get; private set; }
+    // Set when only an interactive login can fix things: no saved token under systemd, or
+    // Steam rejected the saved one. The main loop exits with EXIT_NEEDS_REAUTH when it sees it.
+    public bool NeedsReauth { get; private set; }
 
     private readonly string _credentialsPath = Path.Combine(AppContext.BaseDirectory, "steam_credentials.json");
 
@@ -902,6 +923,7 @@ class SteamSession
                 Console.Error.WriteLine("[Steam] No saved credentials and stdin is not a TTY (running under systemd?).");
                 Console.Error.WriteLine("[Steam] Stop the service, run interactively once to mint a refresh token, then restart the service:");
                 Console.Error.WriteLine("[Steam]   sudo systemctl stop pucktracker && ./PuckTracker --once && sudo systemctl start pucktracker");
+                NeedsReauth = true;
                 return;
             }
 
@@ -942,6 +964,41 @@ class SteamSession
 
         // Wait for login result
         await Task.WhenAny(_loggedOn.Task, Task.Delay(TimeSpan.FromSeconds(15)));
+    }
+
+    // Asks Steam to renew the refresh token and saves the new one if it does. Steam returns an
+    // empty RefreshToken until the current one is near expiry, so most calls change nothing.
+    // Failures are logged and ignored: the current token still works, and the next call retries.
+    public async Task RenewRefreshToken()
+    {
+        var saved = LoadCredentials();
+        if (saved == null || _client.SteamID == null) return;
+
+        try
+        {
+            var result = await _client.Authentication.GenerateAccessTokenForAppAsync(
+                _client.SteamID, saved.RefreshToken, allowRenewal: true);
+
+            if (string.IsNullOrEmpty(result.RefreshToken) || result.RefreshToken == saved.RefreshToken)
+            {
+                Console.WriteLine("[Steam] Refresh token still current, no renewal needed");
+                return;
+            }
+
+            SaveCredentials(new SavedCredentials
+            {
+                Username = saved.Username,
+                RefreshToken = result.RefreshToken,
+            });
+            // Reconnects re-issue _logOnDetails, so they must carry the new token too.
+            if (_logOnDetails != null)
+                _logOnDetails.AccessToken = result.RefreshToken;
+            Console.WriteLine("[Steam] Refresh token renewed");
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[Steam] Refresh token renewal failed: {ex.Message}");
+        }
     }
 
     public async Task<string?> GetAuthTicket(uint appId)
@@ -1044,6 +1101,7 @@ class SteamSession
                 if (File.Exists(_credentialsPath))
                     File.Delete(_credentialsPath);
                 _logOnDetails = null;
+                NeedsReauth = true;
                 _isRunning = false;
                 _client.Disconnect();
             }
