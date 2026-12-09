@@ -82,18 +82,17 @@ Console.WriteLine($"[Steam] Got auth ticket ({ticket.Length / 2} bytes)");
 // Otherwise the WebSocket stays "connected" but the master silently stops answering
 // server-list requests until the process is restarted. See Authenticate().
 //
-// nasejevs alternates the live master between puck1 and puck2 on every game build and
-// decommissions the outgoing host, so both are kept here and each scan uses whichever
-// still answers. Hardcoding the current one turns every rotation into an outage.
+// As of build 1572 (2026-12-07) nasejevs serves the live master at a fixed host,
+// wss://puck.nasejevs.com (the game's backend_url), with pre-release builds on puckdev.
+// The old puck1/puck2 rotation is gone. The array is kept so another master can be added
+// without restructuring; each scan skips a master that does not answer.
 //
-// The build label is metadata only — nothing in the protocol reports it (the master
-// returns bare ip/port, the TCP preview carries no version field) — so it is mapped per
-// host here and bumped by hand when a build ships. A stale label never stops a scan.
+// The build label is also the version sent at auth, and the master rejects a stale one,
+// so it MUST be bumped when a build ships. Nothing in the protocol reports it; read it from
+// Puck_Data/globalgamemanagers (bundle version "1572.4" -> "b1572").
 var masters = new[]
 {
-    new PersistentConnection("b1235", "wss://puck1.nasejevs.com",
-        () => steamSession.GetAuthTicket(PUCK_APP_ID)),
-    new PersistentConnection("b1153", "wss://puck2.nasejevs.com",
+    new PersistentConnection("b1572", "wss://puck.nasejevs.com",
         () => steamSession.GetAuthTicket(PUCK_APP_ID)),
 };
 
@@ -1186,6 +1185,9 @@ class SavedCredentials
 class PersistentConnection
 {
     public string Version { get; }
+
+    // "b1572" -> 1572, sent in playerAuthenticateRequest.
+    private ushort CompatibilityVersion => ushort.Parse(Version.TrimStart('b'));
     private readonly string _url;
     private readonly Func<Task<string?>> _ticketProvider;
     private SioClient? _socket;
@@ -1356,12 +1358,40 @@ class PersistentConnection
         }
 
         var tcs = new TaskCompletionSource<bool>();
-        var authData = new Dictionary<string, object> { { "ticket", ticket } };
+        // Since b1572 the master expects the client's compatibility version (the major part of
+        // the bundle version, "1572.4" -> 1572) and rejects the auth without it. Player requests
+        // after a rejected auth are dropped without a reply, so the scan just times out.
+        var authData = new Dictionary<string, object>
+        {
+            { "ticket", ticket },
+            { "version", CompatibilityVersion },
+        };
         Action<SocketIOResponse> authAck = response =>
         {
-            Console.WriteLine($"[{Version}] Authenticated");
-            _authenticated = true;
-            tcs.TrySetResult(true);
+            // Every ack is a Response { success, ... }. Anything but success=true means the
+            // master will ignore what we send next, so say why instead of claiming success.
+            string raw;
+            bool ok;
+            try
+            {
+                var json = response.GetValue<JsonElement>();
+                raw = json.GetRawText();
+                ok = json.ValueKind == JsonValueKind.Object
+                    && json.TryGetProperty("success", out var success)
+                    && success.ValueKind == JsonValueKind.True;
+            }
+            catch (Exception ex)
+            {
+                raw = $"<unreadable: {ex.Message}>";
+                ok = false;
+            }
+
+            if (ok)
+                Console.WriteLine($"[{Version}] Authenticated");
+            else
+                Console.Error.WriteLine($"[{Version}] Auth rejected: {(raw.Length > 300 ? raw[..300] : raw)}");
+            _authenticated = ok;
+            tcs.TrySetResult(ok);
         };
 
         await _socket.EmitAsync("playerAuthenticateRequest", authAck, authData);

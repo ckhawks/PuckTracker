@@ -40,11 +40,10 @@ First run prompts for Steam credentials interactively. A refresh token is saved 
 ## How it works
 
 1. Authenticates to Steam via SteamKit2
-2. Connects to one master server per tracked build via Socket.IO — `wss://puck1.nasejevs.com`
-   (b1235) and `wss://puck2.nasejevs.com` (b1153). The masters alternate between puck1 and
-   puck2 with each game build, so both hosts stay in the `masters` array in `Program.cs` and
-   each scan uses whichever answers. A master that is down is skipped for that scan and
-   retried on the next; it does not stall the other.
+2. Connects to the master server via Socket.IO — `wss://puck.nasejevs.com` (b1572). Since
+   build 1572 the live master has a fixed host (pre-release builds use `puckdev`); the old
+   puck1/puck2 rotation is retired. Masters live in the `masters` array in `Program.cs`; one
+   that is down is skipped for that scan and retried on the next.
 3. Authenticates with a Steam web API ticket
 4. Requests the endpoint list, then queries each server directly via TCP for the preview payload
 5. Enriches with GeoIP data
