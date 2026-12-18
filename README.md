@@ -40,7 +40,7 @@ First run prompts for Steam credentials interactively. A refresh token is saved 
 ## How it works
 
 1. Authenticates to Steam via SteamKit2
-2. Connects to the master server via Socket.IO — `wss://puck.nasejevs.com` (b1692). Since
+2. Connects to the master server via Socket.IO — `wss://puck.nasejevs.com`. Since
    build 1572 the live master has a fixed host (pre-release builds use `puckdev`); the old
    puck1/puck2 rotation is retired. Masters live in the `masters` array in `Program.cs`; one
    that is down is skipped for that scan and retried on the next.
@@ -55,17 +55,21 @@ with a fresh Steam session: socket reconnects alone do not recover a stale login
 
 ## When Puck ships a new build
 
-Collection keeps working without a code change, because the scan follows whichever host
-answers. Only the build label needs a hand:
+Nothing to do. The master rejects a login whose `version` is not the current build ("Game
+outdated"), so the tracker reads the version from the game's own files on Steam: every scan
+it checks the public branch's build id, and when that changes it downloads
+`Puck_Data/globalgamemanagers` from the depot, reads the bundle version (`1692` -> `b1692`),
+reconnects with it, and caches it in `game_version.json`. The same value labels
+`game_version` in the database.
 
-1. Find the new build's master: it is in a dedicated server's `Logs/Puck.log`, on the
-   `[WebsocketManager] Creating WebSocket (url: ...)` line.
-2. In the `masters` array in `Program.cs`, change that host's `b####` label to the new build.
+`FALLBACK_GAME_VERSION` in `Program.cs` is used only on a machine that has never read the
+version successfully. To check the parser against an installed copy:
+`dotnet run -- --parse-version "<Puck>/Puck_Data/globalgamemanagers"`.
 
-The label is metadata only (nothing in the protocol reports the build), so a stale one
-mislabels `game_version` but never stops a scan. The frontend needs no change:
-`/api/server-list` picks the latest snapshot per version and only counts versions scanned
-within the last hour.
+If the master moves, the new host is in a dedicated server's `Logs/Puck.log`, on the
+`[WebsocketManager] Creating WebSocket (url: ...)` line; update the `masters` array. The
+frontend needs no change: `/api/server-list` picks the latest snapshot per version and only
+counts versions scanned within the last hour.
 
 ## Mod alerts
 

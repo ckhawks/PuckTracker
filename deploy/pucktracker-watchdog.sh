@@ -49,7 +49,7 @@ diagnose() {
 
     echo "service: $active (last exit $status)"
     journalctl -u "$UNIT" --no-pager -n 400 -o cat \
-        | grep -iE "\[Steam\]|not answering|timed out|failed|exiting|error|exception" \
+        | grep -iE "\[Steam\]|\[version\]|outdated|not answering|timed out|failed|exiting|error|exception" \
         | tail -n 4
 }
 
