@@ -9,3 +9,4 @@ data/
 *.user
 .env
 steam_credentials.json
+game_version.json

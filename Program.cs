@@ -7,6 +7,8 @@ using SteamKit2.Authentication;
 using SioClient = SocketIOClient.SocketIO;
 
 const uint PUCK_APP_ID = 2994020;
+// Only used until the first successful read of the version from Steam, see GameVersion.
+const ushort FALLBACK_GAME_VERSION = 1692;
 const int POLL_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes
 const int MAX_EMPTY_SCANS = 3; // ~45 min with no servers from any master -> exit for systemd to restart
 // EX_CONFIG. The Steam login needs a human (no refresh token, or Steam rejected it), so a restart
@@ -17,6 +19,16 @@ const int EXIT_NEEDS_REAUTH = 78;
 // servers is exactly the signal we want to catch, so staleness here costs detection time.
 const int MOD_CACHE_HOURS = 24;
 bool runOnce = args.Contains("--once");
+
+// Checks GameVersion.ParseBundleVersion against a local install:
+// dotnet run -- --parse-version "C:/Program Files (x86)/Steam/steamapps/common/Puck/Puck_Data/globalgamemanagers"
+var parseIndex = Array.IndexOf(args, "--parse-version");
+if (parseIndex >= 0 && parseIndex + 1 < args.Length)
+{
+    var parsed = GameVersion.ParseBundleVersion(File.ReadAllBytes(args[parseIndex + 1]));
+    Console.WriteLine(parsed == null ? "No bundle version found" : $"b{parsed}");
+    return parsed == null ? 1 : 0;
+}
 var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
 
 // --- Load .env file if present ---
@@ -87,12 +99,16 @@ Console.WriteLine($"[Steam] Got auth ticket ({ticket.Length / 2} bytes)");
 // The old puck1/puck2 rotation is gone. The array is kept so another master can be added
 // without restructuring; each scan skips a master that does not answer.
 //
-// The build label is also the version sent at auth, and the master rejects a stale one,
-// so it MUST be bumped when a build ships. Nothing in the protocol reports it; read it from
-// Puck_Data/globalgamemanagers (bundle version "1572.4" -> "b1572"; b1692 ships as plain "1692").
+// The build label is also the version sent at auth, and the master rejects a stale one.
+// GameVersion reads it from the game's files on Steam and re-reads it when the public build
+// changes; FALLBACK_GAME_VERSION is used only if that has never succeeded on this machine.
+var gameVersion = new GameVersion(steamSession.Client, steamSession.Apps, PUCK_APP_ID, FALLBACK_GAME_VERSION);
+await gameVersion.Refresh();
+Console.WriteLine($"[version] Using {gameVersion.Label}");
+
 var masters = new[]
 {
-    new PersistentConnection("b1692", "wss://puck.nasejevs.com",
+    new PersistentConnection(() => gameVersion.Label, "wss://puck.nasejevs.com",
         () => steamSession.GetAuthTicket(PUCK_APP_ID)),
 };
 
@@ -135,6 +151,13 @@ try
             }
             await steamSession.RenewRefreshToken();
             lastReconnect = DateTime.UtcNow;
+        }
+
+        // A game update makes the master reject the old version, so pick up a new one before
+        // scanning. Reconnecting re-authenticates with it.
+        if (await gameVersion.Refresh())
+        {
+            foreach (var m in masters) await m.ForceReconnect();
         }
 
         var found = await Scan(db, masters);
@@ -188,7 +211,9 @@ async Task<int> ScanMaster(NpgsqlDataSource db, PersistentConnection master, str
     await master.EnsureConnected();
     if (!master.IsConnected)
     {
-        Console.WriteLine($"[{master.Version}] Master not answering, skipped this scan");
+        Console.WriteLine(master.RejectedAsOutdated
+            ? $"[{master.Version}] Master says this version is outdated and Steam has no newer build yet, skipped this scan"
+            : $"[{master.Version}] Master not answering, skipped this scan");
         return 0;
     }
 
@@ -867,6 +892,8 @@ class SteamSession
     private TaskCompletionSource _loggedOn = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Thread? _pumpThread;
     public bool IsLoggedIn { get; private set; }
+    public SteamClient Client => _client;
+    public SteamApps Apps => _apps;
     // Set when only an interactive login can fix things: no saved token under systemd, or
     // Steam rejected the saved one. The main loop exits with EXIT_NEEDS_REAUTH when it sees it.
     public bool NeedsReauth { get; private set; }
@@ -1184,7 +1211,10 @@ class SavedCredentials
 // =============================================================================
 class PersistentConnection
 {
-    public string Version { get; }
+    private readonly Func<string> _version;
+    public string Version => _version();
+    // Set when the last auth was rejected with "Game outdated".
+    public bool RejectedAsOutdated { get; private set; }
 
     // "b1572" -> 1572, sent in playerAuthenticateRequest.
     private ushort CompatibilityVersion => ushort.Parse(Version.TrimStart('b'));
@@ -1211,9 +1241,9 @@ class PersistentConnection
 
     public bool IsConnected => _socket?.Connected == true && _authenticated;
 
-    public PersistentConnection(string version, string url, Func<Task<string?>> ticketProvider)
+    public PersistentConnection(Func<string> version, string url, Func<Task<string?>> ticketProvider)
     {
-        Version = version;
+        _version = version;
         _url = url;
         _ticketProvider = ticketProvider;
     }
@@ -1390,6 +1420,7 @@ class PersistentConnection
                 Console.WriteLine($"[{Version}] Authenticated");
             else
                 Console.Error.WriteLine($"[{Version}] Auth rejected: {(raw.Length > 300 ? raw[..300] : raw)}");
+            RejectedAsOutdated = !ok && raw.Contains("Game outdated");
             _authenticated = ok;
             tcs.TrySetResult(ok);
         };
