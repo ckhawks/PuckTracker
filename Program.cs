@@ -89,10 +89,10 @@ Console.WriteLine($"[Steam] Got auth ticket ({ticket.Length / 2} bytes)");
 //
 // The build label is also the version sent at auth, and the master rejects a stale one,
 // so it MUST be bumped when a build ships. Nothing in the protocol reports it; read it from
-// Puck_Data/globalgamemanagers (bundle version "1572.4" -> "b1572").
+// Puck_Data/globalgamemanagers (bundle version "1572.4" -> "b1572"; b1692 ships as plain "1692").
 var masters = new[]
 {
-    new PersistentConnection("b1572", "wss://puck.nasejevs.com",
+    new PersistentConnection("b1692", "wss://puck.nasejevs.com",
         () => steamSession.GetAuthTicket(PUCK_APP_ID)),
 };
 

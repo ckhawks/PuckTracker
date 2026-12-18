@@ -40,7 +40,7 @@ First run prompts for Steam credentials interactively. A refresh token is saved 
 ## How it works
 
 1. Authenticates to Steam via SteamKit2
-2. Connects to the master server via Socket.IO — `wss://puck.nasejevs.com` (b1572). Since
+2. Connects to the master server via Socket.IO — `wss://puck.nasejevs.com` (b1692). Since
    build 1572 the live master has a fixed host (pre-release builds use `puckdev`); the old
    puck1/puck2 rotation is retired. Masters live in the `masters` array in `Program.cs`; one
    that is down is skipped for that scan and retried on the next.
